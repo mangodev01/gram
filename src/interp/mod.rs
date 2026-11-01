@@ -6,6 +6,7 @@ mod init;
 
 use clap::{CommandFactory, FromArgMatches as _};
 use color_print::cformat;
+use indicatif::{ProgressBar, ProgressStyle};
 use ron::ser::PrettyConfig;
 use std::{
     path::PathBuf,
@@ -15,7 +16,7 @@ use std::{
 use td_api::*;
 
 use crate::{
-    Cli, Command, GramChat, conf::GramConf, interp::commands::{AuthCommands as _, ChatCommands as _, LabelCommands as _, SettingCommands}, util
+    Cli, Command, GramChat, conf::GramConf, export, interp::commands::{AuthCommands as _, ChatCommands as _, LabelCommands as _, SettingCommands}, util
 };
 use crate::util::{log_err, tri};
 
@@ -55,11 +56,58 @@ impl Interpreter {
 		let msg = |ch,msg| {
 			let mut cli = self.client.lock();
 
-			let chat_id = self.resolve_user(ch);
+			let chat_id = self.resolve_chat(ch);
 
 			cli
 				.messages()
 				.get_message(chat_id, msg)
+		};
+
+		let mut last_download_path = String::new();
+
+		let mut download_message_full = |mut cli: parking_lot::MutexGuard<td_api::TdClient>, msg| {
+			let files = util::download_msg(msg);
+
+			for file in files {
+				let f = cli
+					.files()
+					.download_file(file.id, 32, 0, 0, true);
+
+				if let Err(e) = f {
+					util::error!(self.conf.lock().settings.color, "util::error: failed to download {}: {}", file.remote.id, e);
+					continue;
+				} else if let Ok(f) = f {
+					let pb = indicatif::ProgressBar::new(f.expected_size as u64);
+
+					pb.set_style(ProgressStyle::default_bar()
+						.template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta}) {msg}")
+						.unwrap()
+						.progress_chars("#>-"));
+
+					pb.tick();
+					pb.enable_steady_tick(std::time::Duration::from_millis(5));
+
+					while !f.local.is_downloading_completed {
+						pb.set_position(f.local.downloaded_size as u64);
+					}
+
+					pb.finish_with_message("done");
+
+					let name = cli
+						.files()
+						.clean_file_name(f.local.path.clone());
+
+					let path = if let Ok(name) = name { 
+						if name.text.is_empty() { f.local.path } else { name.text }
+					} else {
+						f.local.path 
+					};
+
+					util::success!(self.conf.lock().settings.color, "util::success: downloaded {}", path);
+
+					last_download_path = path.clone();
+				}
+			}
 		};
 
         match line {
@@ -82,6 +130,46 @@ impl Interpreter {
                     Err(e) => util::error!(self.conf.lock().settings.color, "util::error: {}", e),
                 }
             },
+			Command::Compose { target_chat } => {
+				let msg = match edit::edit("") {
+					Err(e) => {
+						util::error!(self.conf.lock().settings.color, "util::error: {}", e);
+						return;
+					},
+					Ok(msg) => msg
+				};
+
+                match crate::message_content(&msg) {
+                    Ok(content) => self.send(target_chat, None, content),
+                    Err(e) => util::error!(self.conf.lock().settings.color, "util::error: {}", e),
+                }
+			},
+			Command::Download { target_chat, message } => {
+				let mut cli = self.client.lock();
+				let uid = self.resolve_chat(target_chat);
+
+				let msg = tri!(self, cli
+					.messages()
+					.get_message(uid, message));
+
+				download_message_full(cli, msg);
+			},
+			Command::Open { target_chat, message } => {
+				let mut cli = self.client.lock();
+				let uid = self.resolve_chat(target_chat);
+
+				let msg = tri!(self, cli
+					.messages()
+					.get_message(uid, message));
+
+				download_message_full(cli, msg.clone());
+
+				if let Err(e) = open::that_detached(&last_download_path) {
+					util::error!(self.conf.lock().settings.color, "failed to open file {}: {}", last_download_path, e);
+				}
+
+				util::open_links(msg.content);
+			},
 			Command::Toml {
 				target_chat,
 				target_message,
@@ -163,14 +251,14 @@ impl Interpreter {
 			Command::Pin { target_chat, target_message } => {
 				let mut cli = self.client.lock();
 
-				let chat_id = self.resolve_user(target_chat);
+				let chat_id = self.resolve_chat(target_chat);
 
 				log_err!(self, cli.messages().pin_chat_message(chat_id, target_message, true, false));
 			},
 			Command::Unpin { target_chat, target_message } => {
 				let mut cli = self.client.lock();
 
-				let chat_id = self.resolve_user(target_chat);
+				let chat_id = self.resolve_chat(target_chat);
 
 				log_err!(self, cli.messages().unpin_chat_message(chat_id, target_message));
 			},
@@ -222,7 +310,7 @@ impl Interpreter {
             Command::Note { chat, note } => {
                 let mut cli = self.client.lock();
 
-                let chat_id = self.resolve_user(chat);
+                let chat_id = self.resolve_chat(chat);
 
                 tri!(
                     self,
@@ -238,7 +326,7 @@ impl Interpreter {
 				}
 
 				let mut cli = self.client.lock();
-				let chat_id = self.resolve_user(chat);
+				let chat_id = self.resolve_chat(chat);
 
 				let user = tri!(self, cli.chats().get_chat(chat_id));
 
@@ -299,11 +387,217 @@ impl Interpreter {
                     },
 				}
 			}
+			Command::Export { target_chat, format } => {
+				let mut cli = self.client.lock();
+
+				let chat = self.resolve_chat(target_chat);
+
+				let mut from_id = 0;
+
+				let mut exported_messages = vec![];
+
+				let chat_info = tri!(self, cli
+					.chats()
+					.get_chat(chat));
+
+				let meta = export::ExportedChatMeta {
+					title: chat_info.title.clone(),
+					id: chat_info.id,
+				};
+
+				let date = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+				let color = self.conf.lock().settings.color;
+
+				let safe_title: String = meta.title.chars().map(|c| if c.is_alphanumeric() || c==' ' || c=='-' || c=='_' { c } else { '_' }).collect();
+				let chat_export_dir = format!("{}-{}", safe_title.trim(), date);
+				let media = format!("{}/media", chat_export_dir);
+				let _ = std::fs::create_dir_all(&media);
+
+				let pb = ProgressBar::new_spinner();
+				pb.set_style(ProgressStyle::default_spinner()
+					.template("{spinner:.green} [{elapsed_precise}] {msg}")
+					.unwrap());
+				pb.enable_steady_tick(std::time::Duration::from_millis(50));
+				pb.set_message("exporting...");
+
+				loop {
+					let page = tri!(self, cli
+						.chats()
+						.get_chat_history(chat, from_id, 0, 100, false));
+
+					let Some(msgs) = page.messages else {
+						break;
+					};
+
+					if msgs.is_empty() {
+						break;
+					}
+
+					let exported_page: Vec<_> = msgs.iter().flat_map(|msg| {
+						match &*msg.content {
+							MessageContent::MessageText { text, .. } => {
+								if let Some(forward_info) = &msg.forward_info {
+									if let Some(source) = forward_info.source.clone() {
+										let src = export::ExportedChatMeta {
+											title: source.sender_name.clone(),
+											id: source.chat_id,
+										};
+										return Some(export::ExportedChatMessage::ForwardedText { src, text: text.clone().into() });
+									}
+								}
+								Some(export::ExportedChatMessage::Text { text: text.clone().into() })
+							},
+							MessageContent::MessagePhoto { photo, has_spoiler, .. } => {
+								let photo_size = match photo.sizes.last() {
+									Some(p) => p,
+									None => return None,
+								};
+								let mut local_file = match cli
+									.files()
+									.download_file(photo_size.photo.id, 32, 0, 0, true) {
+									Ok(f) => f,
+									Err(e) => {
+										util::error!(color, "download failed: {e:?}");
+										return None;
+									}
+								};
+								if !local_file.local.is_downloading_completed {
+									for _ in 0..300 {
+										std::thread::sleep(std::time::Duration::from_millis(100));
+										if let Ok(f) = cli.files().get_file(local_file.id) {
+											local_file = f;
+											if local_file.local.is_downloading_completed { break; }
+										} else { break; }
+									}
+								}
+								let orig_path = std::path::Path::new(&local_file.local.path);
+								let fname = match orig_path.file_name() {
+									Some(n) => n.to_string_lossy().to_string(),
+									None => return None,
+								};
+								let new_path = format!("{}/{}", media, fname);
+								if orig_path.exists() {
+									let _ = std::fs::rename(orig_path, &new_path);
+									if !std::path::Path::new(&new_path).exists() {
+										let _ = std::fs::copy(orig_path, &new_path);
+									}
+								}
+								Some(export::ExportedChatMessage::Photo { path: new_path, is_spoiler: *has_spoiler })
+							},
+							MessageContent::MessageSticker { sticker, is_premium } => {
+								let mut local_file = match cli
+									.files()
+									.download_file(sticker.sticker.id, 32, 0, 0, true) {
+									Ok(f) => f,
+									Err(e) => {
+										util::error!(color, "download failed: {e:?}");
+										return None;
+									}
+								};
+								if !local_file.local.is_downloading_completed {
+									for _ in 0..300 {
+										std::thread::sleep(std::time::Duration::from_millis(100));
+										if let Ok(f) = cli.files().get_file(local_file.id) {
+											local_file = f;
+											if local_file.local.is_downloading_completed { break; }
+										} else { break; }
+									}
+								}
+								let orig_path = std::path::Path::new(&local_file.local.path);
+								let fname = match orig_path.file_name() {
+									Some(n) => n.to_string_lossy().to_string(),
+									None => return None,
+								};
+								let new_path = format!("{}/{}", media, fname);
+								if orig_path.exists() {
+									let _ = std::fs::rename(orig_path, &new_path);
+									if !std::path::Path::new(&new_path).exists() {
+										let _ = std::fs::copy(orig_path, &new_path);
+									}
+								}
+								Some(export::ExportedChatMessage::Sticker { path: new_path, is_premium: *is_premium })
+							},
+							MessageContent::MessageChecklist { list } => {
+								Some(export::ExportedChatMessage::Checklist { list: list.clone().into() })
+							},
+							MessageContent::MessageVideo { video, is_secret, .. } => {
+								let mut local_file = match cli
+									.files()
+									.download_file(video.video.id, 32, 0, 0, true) {
+									Ok(f) => f,
+									Err(e) => {
+										util::error!(color, "download failed: {e:?}");
+										return None;
+									}
+								};
+								if !local_file.local.is_downloading_completed {
+									for _ in 0..300 {
+										std::thread::sleep(std::time::Duration::from_millis(100));
+										if let Ok(f) = cli.files().get_file(local_file.id) {
+											local_file = f;
+											if local_file.local.is_downloading_completed { break; }
+										} else { break; }
+									}
+								}
+								let orig_path = std::path::Path::new(&local_file.local.path);
+								let fname = match orig_path.file_name() {
+									Some(n) => n.to_string_lossy().to_string(),
+									None => return None,
+								};
+								let new_path = format!("{}/{}", media, fname);
+								if orig_path.exists() {
+									let _ = std::fs::rename(orig_path, &new_path);
+									if !std::path::Path::new(&new_path).exists() {
+										let _ = std::fs::copy(orig_path, &new_path);
+									}
+								}
+								Some(export::ExportedChatMessage::Video { path: new_path, is_secret: *is_secret })
+							},
+							_ => None
+						}
+					}).collect::<Vec<_>>();
+
+					pb.inc(msgs.len() as u64);
+
+					if let Some(last) = msgs.last() {
+						from_id = last.id;
+					} else {
+						break;
+					}
+					exported_messages.extend(exported_page);
+				}
+
+				pb.finish_and_clear();
+
+				let chat_export = export::ExportedChat {
+					meta,
+					messages: exported_messages,
+				};
+
+				let (file, contents) = match format {
+					export::ExportedChatFormat::Ron => {
+						let ron = ron::ser::to_string_pretty(&chat_export, PrettyConfig::default()).unwrap();
+						("chat.ron", ron)
+					},
+					export::ExportedChatFormat::Toml => {
+						let toml = toml::ser::to_string_pretty(&chat_export).unwrap();
+						("chat.toml", toml)
+					},
+					export::ExportedChatFormat::Json => {
+						let json = serde_json::ser::to_string_pretty(&chat_export).unwrap();
+						("chat.json", json)
+					},
+				};
+
+				std::fs::write(format!("{}/{}", chat_export_dir, file), contents).unwrap();
+
+				util::success!(color, "saved chat history to: {}/{}", chat_export_dir, file);
+			}
 			Command::Delete { 
 				target_chat,
 				target_message,
 			} => {
-				let chat = self.resolve_user(target_chat);
+				let chat = self.resolve_chat(target_chat);
 
 				log_err!(self, self.client.lock().messages().delete_messages(chat, vec![target_message], true));
 			}
@@ -312,7 +606,7 @@ impl Interpreter {
 				target_message,
 				message,
 			} => {
-				let chat = self.resolve_user(target_chat);
+				let chat = self.resolve_chat(target_chat);
 
 				log_err!(self, self.client.lock().messages().edit_message_text(chat, target_message, None, InputMessageContent::InputMessageText {
 					text: FormattedText {

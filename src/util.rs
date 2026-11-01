@@ -1,5 +1,6 @@
+// i think this util is cooked chat
 use td_api::{
-    FormattedText, InputAnimation, InputAudio, InputChecklist, InputChecklistTask, InputDocument, InputFile, InputMessageContent, InputPhoto, InputPollOption, InputPollType, InputSticker, InputVideo, InputVideoNote, InputVoiceNote, MessageContent, PollType
+    FormattedText, InputAnimation, InputAudio, InputChecklist, InputChecklistTask, InputDocument, InputFile, InputMessageContent, InputPhoto, InputPollOption, InputPollType, InputSticker, InputVideo, InputVideoNote, InputVoiceNote, Message, MessageContent, PollType, TextEntityType
 };
 
 /// Unwrap a `Result<T, td_api::error::TdError>` coming from a td_api call.
@@ -103,6 +104,28 @@ pub fn shorten(max_len_before_shortening: i32, s: &str) -> String {
     } else {
         s.to_string()
     }
+}
+
+pub fn open_links(content: Box<MessageContent>) {
+	match *content {
+		MessageContent::MessageText { text, .. } => {
+			for ent in text.entities {
+				if let TextEntityType::TextUrl { url } = ent.r#type {
+					if let Err(e) = open::that_detached(&url) {
+						eprintln!("failed to open text url \"{}\": {}", url, e);
+					}
+				} else if let TextEntityType::Url = ent.r#type {
+					let url = &text.text[ent.offset as usize..ent.length as usize];
+
+					if let Err(e) = open::that_detached(&url) {
+						eprintln!("failed to open url \"{}\": {}", url, e);
+					}
+				}
+			}
+		},
+		// TODO: add more
+		_ => {}
+	}
 }
 
 pub fn message_content_to_input_message_content(content: MessageContent) -> Option<InputMessageContent> {
@@ -381,4 +404,40 @@ pub fn message_content_to_input_message_content(content: MessageContent) -> Opti
         // InputMessageContent equivalent.
         _ => None,
     }
+}
+
+pub fn download_msg(msg: Message) -> Vec<td_api::File> {
+	match msg.content.as_ref() {
+		MessageContent::MessageAnimation { animation, .. } => vec![animation.animation.clone()],
+		MessageContent::MessageAudio { audio, .. } => vec![audio.audio.clone()],
+		MessageContent::MessageDocument { document, .. } => vec![document.document.clone()],
+		MessageContent::MessagePhoto { photo, video, .. } => {
+			let mut files = Vec::new();
+
+			files.extend(photo.sizes.iter().map(|size| size.photo.clone()));
+
+			if let Some(video) = video {
+				files.push(video.video.clone());
+			}
+
+			files
+		}
+		MessageContent::MessageSticker { sticker, .. } => vec![sticker.sticker.clone()],
+		MessageContent::MessageVideo { video, .. } => vec![video.video.clone()],
+		MessageContent::MessageVideoNote { video_note, .. } => vec![video_note.video.clone()],
+		MessageContent::MessageVoiceNote { voice_note, .. } => vec![voice_note.voice.clone()],
+		MessageContent::MessageAnimatedEmoji { animated_emoji, .. } => {
+			let mut files = Vec::new();
+
+			if let Some(sound) = animated_emoji.sound.clone() {
+				files.push(sound);
+			}
+
+			files
+		}
+		MessageContent::MessageGame { game } => game.photo.sizes.iter().map(|size| size.photo.clone()).collect::<Vec<_>>(),
+		MessageContent::MessageChatChangePhoto { photo } => photo.sizes.iter().map(|size| size.photo.clone()).collect::<Vec<_>>(),
+		MessageContent::MessageSuggestProfilePhoto { photo } => photo.sizes.iter().map(|size| size.photo.clone()).collect::<Vec<_>>(),
+		_ => vec![]
+	}
 }

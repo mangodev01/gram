@@ -2,6 +2,8 @@
 - [x] handle td errors correctly (tell rustyline to redraw) FIXED: rework error system completely
 - [x] make encryption configurable
 - [x] maybe make script execution safer
+- [x] open, download messages
+- [ ] export chat
 - [ ] calls (unsure if needed; deemed way too complicated atm)
 
 ## settings

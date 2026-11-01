@@ -19,6 +19,7 @@ mod conf;
 mod interp;
 mod util;
 mod completion;
+mod export;
 
 #[derive(clap::Parser)]
 struct Cli {
@@ -133,6 +134,30 @@ pub enum Command {
         message: Vec<String>,
     },
 
+	#[clap(about = "open a scratch buffer in $EDITOR, send that to the chat")]
+    //#[command(next_subcommand_help_heading = "msg")]
+    Compose {
+        #[arg(allow_hyphen_values = true)]
+        target_chat: GramChat,
+    },
+
+	#[clap(about = "download files from a message")]
+    //#[command(next_subcommand_help_heading = "msg")]
+    Download {
+        #[arg(allow_hyphen_values = true)]
+        target_chat: GramChat,
+
+		message: i64,
+    },
+
+	#[clap(about = "open a message (open all links & files within said message)")]
+	Open {
+		#[arg(allow_hyphen_values = true)]
+		target_chat: GramChat,
+		
+		message: i64
+	},
+
     #[clap(about = "send a TEXT message to a chat (force text)")]
     //#[command(next_subcommand_help_heading = "msg")]
     Text {
@@ -150,6 +175,15 @@ pub enum Command {
         #[arg(trailing_var_arg = true, num_args = 1..)]
         message: Vec<String>,
     },
+
+	#[clap(about = "export chat history")]
+	Export {
+		#[arg(allow_hyphen_values = true)]
+		target_chat: GramChat,
+
+		#[arg(value_enum, default_value_t = export::ExportedChatFormat::Ron)]
+		format: export::ExportedChatFormat,
+	},
 
 	#[clap(about = "fetch info of yourself (as the user)")]
     //#[command(next_subcommand_help_heading = "auth")]

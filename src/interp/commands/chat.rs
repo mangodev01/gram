@@ -54,9 +54,9 @@ impl ChatCommands for Interpreter {
         let dev = conf.settings.dev;
 
         if dev {
-            builder.push_record(["#", "Id", "Type", "Inner ID", "Title", "Label?"]);
+            builder.push_record(["#", "Id", "Type", "Inner ID", "Title", "Label?", "Unread count"]);
         } else {
-            builder.push_record(["#", "Id", "Type", "Title", "Label?"]);
+            builder.push_record(["#", "Id", "Type", "Title", "Label?", "Unread count"]);
         }
         drop(conf);
 
@@ -91,17 +91,22 @@ impl ChatCommands for Interpreter {
                 kind,
                 iid,
                 chat.title,
+				chat.unread_count,
                 label,
                 max_len,
                 dev,
             );
         }
+
         let mut table = builder.build();
+
         Self::init_table(&mut table);
+
         util::info!(
             self.conf.lock().settings.color,
-            "theres a total of {} chats.", chats.total_count
+            "fetched {} chats.", chats.total_count
         );
+
         util::info!(self.conf.lock().settings.color, "{}", table);
     }
 
@@ -118,7 +123,7 @@ impl ChatCommands for Interpreter {
             return;
         }
 
-        let chat_id = self.resolve_user(target_chat);
+        let chat_id = self.resolve_chat(target_chat);
 
         if chat_id == -1 {
             return;
@@ -142,6 +147,7 @@ impl ChatCommands for Interpreter {
 
             let history = tri!(
                 self,
+
                 client.chats().get_chat_history(
                     chat_id,
                     from_message_id,
@@ -156,6 +162,14 @@ impl ChatCommands for Interpreter {
             if page.is_empty() {
                 break;
             }
+
+			let msg_ids = page.iter().map(|x| x.id).collect::<Vec<_>>();
+
+			tri!(
+				self,
+
+				client.messages().view_messages(chat_id, msg_ids, None, true)
+			);
 
             let next_from_message_id = page.last().map(|message| message.id);
             let previous_len = collected.len();
@@ -219,7 +233,7 @@ impl ChatCommands for Interpreter {
 		}
 
 		let mut client = self.client.lock();
-		let chat_id = self.resolve_user(target_chat);
+		let chat_id = self.resolve_chat(target_chat);
 
 		if chat_id == -1 {
 			return;
@@ -254,9 +268,9 @@ impl ChatCommands for Interpreter {
 		}
 
 		let mut client = self.client.lock();
-		let chat_id = self.resolve_user(target_chat);
+		let chat_id = self.resolve_chat(target_chat);
 		let msg_to_forward = tri!(self, client.messages().get_message(chat_id, target_msg));
-		let to = self.resolve_user(to);
+		let to = self.resolve_chat(to);
 
 		if forward {
 			log_err!(
@@ -284,7 +298,7 @@ impl ChatCommands for Interpreter {
 	}
 
 
-    fn resolve_user(&self, target_chat: GramChat) -> i64 {
+    fn resolve_chat(&self, target_chat: GramChat) -> i64 {
         match target_chat {
             GramChat::Label(name) => {
                 let key = self
@@ -331,7 +345,7 @@ impl ChatCommands for Interpreter {
 		let mut client = self.client.lock();
 
 		if let Some(chat) = target_chat {
-			let chat_id = self.resolve_user(chat);
+			let chat_id = self.resolve_chat(chat);
 
 			let chat = tri!(self, client.chats().get_chat(chat_id));
 

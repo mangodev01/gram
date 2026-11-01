@@ -98,6 +98,7 @@ impl Interpreter {
         kind: &str,
         iid: i64,
         title: String,
+		unread_count: i32,
         label: String,
         max_len: i32,
         dev: bool,
@@ -112,6 +113,7 @@ impl Interpreter {
                 iid.to_string(),
                 title,
                 label,
+				unread_count.to_string()
             ]);
         } else {
             b.push_record([
@@ -120,6 +122,7 @@ impl Interpreter {
                 kind.to_string(),
                 title,
                 label,
+				unread_count.to_string()
             ]);
         }
     }
