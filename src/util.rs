@@ -1,7 +1,11 @@
+use std::{collections::HashMap, sync::Arc};
+
+use indicatif::ProgressBar;
 // i think this util is cooked chat
 use td_api::{
     FormattedText, InputAnimation, InputAudio, InputChecklist, InputChecklistTask, InputDocument, InputFile, InputMessageContent, InputPhoto, InputPollOption, InputPollType, InputSticker, InputVideo, InputVideoNote, InputVoiceNote, Message, MessageContent, PollType, TextEntityType
 };
+
 
 /// Unwrap a `Result<T, td_api::error::TdError>` coming from a td_api call.
 ///
@@ -14,12 +18,13 @@ use td_api::{
 ///
 /// An optional trailing expression can be supplied as the value to return on
 /// error (defaults to `()`): `tri!(self, expr, -1)`.
-pub macro tri {
+#[macro_export]
+macro_rules! tri {
     ($self:expr, $e:expr) => {
         match $e {
             Ok(v) => v,
             Err(err) => {
-                $crate::util::error!(
+                $crate::error!(
                     $self.conf.lock().settings.color,
                     "telegram error {}: {}",
                     err.code,
@@ -28,12 +33,12 @@ pub macro tri {
                 return;
             }
         }
-    },
+    };
     ($self:expr, $e:expr, $ret:expr) => {
         match $e {
             Ok(v) => v,
             Err(err) => {
-                $crate::util::error!(
+                $crate::error!(
                     $self.conf.lock().settings.color,
                     "telegram error {}: {}",
                     err.code,
@@ -50,48 +55,60 @@ pub macro tri {
 /// Useful for "fire and forget" calls (pin, delete, etc.) where we don't need
 /// the returned value but still want to surface failures instead of silently
 /// discarding them with `let _ = ...`.
-pub macro log_err($self:expr, $e:expr) {
-    if let Err(err) = $e {
-        $crate::util::error!(
-            $self.conf.lock().settings.color,
-            "telegram error {}: {}",
-            err.code,
-            err.message
-        );
-    }
+#[macro_export]
+macro_rules! log_err {
+	($self:expr, $e:expr) => {
+		if let Err(err) = $e {
+			$crate::error!(
+				$self.conf.lock().settings.color,
+				"telegram error {}: {}",
+				err.code,
+				err.message
+			);
+		}
+	}
 }
 
-pub macro info($colors:expr, $($arg:tt)*) {
-    if $colors {
-        color_print::cprintln!(
-            "<cyan>{}</cyan>",
-            format!($($arg)*)
-        );
-    } else {
-        println!($($arg)*);
-    }
+#[macro_export]
+macro_rules! info {
+	($colors:expr, $($arg:tt)*) => {
+		if $colors {
+			color_print::cprintln!(
+				"<cyan>{}</cyan>",
+				format!($($arg)*)
+			);
+		} else {
+			println!($($arg)*);
+		}
+	}
 }
 
-pub macro error($colors:expr, $($arg:tt)*) {
-    if $colors {
-        color_print::ceprintln!(
-            "<red>{}</red>",
-            format!($($arg)*)
-        );
-    } else {
-        eprintln!($($arg)*);
-    }
+#[macro_export]
+macro_rules! error {
+	($colors:expr, $($arg:tt)*) => {
+		if $colors {
+			color_print::ceprintln!(
+				"<red>{}</red>",
+				format!($($arg)*)
+			);
+		} else {
+			eprintln!($($arg)*);
+		}
+	}
 }
 
-pub macro success($colors:expr, $($arg:tt)*) {
-    if $colors {
-        color_print::cprintln!(
-            "<green>{}</green>",
-            format!($($arg)*)
-        );
-    } else {
-        println!($($arg)*);
-    }
+#[macro_export]
+macro_rules! success {
+	($colors:expr, $($arg:tt)*) => {
+		if $colors {
+			color_print::cprintln!(
+				"<green>{}</green>",
+				format!($($arg)*)
+			);
+		} else {
+			println!($($arg)*);
+		}
+	}
 }
 
 pub fn shorten(max_len_before_shortening: i32, s: &str) -> String {
@@ -404,6 +421,46 @@ pub fn message_content_to_input_message_content(content: MessageContent) -> Opti
         // InputMessageContent equivalent.
         _ => None,
     }
+}
+
+/// returns clean filename if file download succeeded
+pub fn download_file(cli: &mut td_api::TdClient, color: bool, id: i32, mp: &indicatif::MultiProgress, file_progresses: Arc<parking_lot::Mutex<HashMap<i32, ProgressBar>>>) -> Option<String> {
+	let f = cli
+		.files()
+		.download_file(id, 32, 0, 0, true);
+
+	if let Err(e) = f {
+		error!(color, "util::error: failed to download {}: {}", id, e);
+
+		None
+	} else if let Ok(f) = f {
+		let pb = mp.add(indicatif::ProgressBar::new(f.expected_size as u64));
+
+		pb.set_style(indicatif::ProgressStyle::default_bar()
+			.template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta}) {msg}")
+			.unwrap()
+			.progress_chars("#>-"));
+
+		pb.tick();
+		pb.enable_steady_tick(std::time::Duration::from_millis(5));
+
+		file_progresses.lock().insert(f.id, pb);
+
+		let name = cli
+			.files()
+			.clean_file_name(f.local.path.clone());
+
+		let path = if let Ok(name) = name { 
+			if name.text.is_empty() { f.local.path } else { name.text }
+		} else {
+			f.local.path 
+		};
+
+
+		Some(path)
+	} else {
+		unreachable!()
+	}
 }
 
 pub fn download_msg(msg: Message) -> Vec<td_api::File> {

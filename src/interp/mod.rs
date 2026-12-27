@@ -6,19 +6,17 @@ mod init;
 
 use clap::{CommandFactory, FromArgMatches as _};
 use color_print::cformat;
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::ProgressBar;
 use ron::ser::PrettyConfig;
 use std::{
-    path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    collections::HashMap, path::PathBuf, sync::{Arc, atomic::AtomicBool},
 };
 
 use td_api::*;
 
 use crate::{
-    Cli, Command, GramChat, conf::GramConf, export, interp::commands::{AuthCommands as _, ChatCommands as _, LabelCommands as _, SettingCommands}, util
+    Cli, Command, GramChat, conf::GramConf, export, interp::commands::{AuthCommands as _, ChatCommands as _, LabelCommands as _, SettingCommands}, util, tri, log_err, info, error, success
 };
-use crate::util::{log_err, tri};
 
 use std::path::Path;
 
@@ -26,12 +24,16 @@ pub struct Interpreter {
     pub client: Arc<parking_lot::Mutex<TdClient>>,
     // pub nesting: Nesting,
     pub chat_folders: Arc<parking_lot::Mutex<Vec<ChatFolderInfo>>>,
+	pub chat_folders_path: PathBuf,
     pub conf: Arc<parking_lot::Mutex<GramConf>>,
     pub conf_path: PathBuf,
     pub should_exit: bool,
     pub chats_loaded: bool,
     pub shutdown: Arc<AtomicBool>,
 	pub me: Option<i64>,
+	pub mp: indicatif::MultiProgress,
+	pub recvs: Arc<parking_lot::Mutex<td_api::extra::TdReceivers>>,
+	pub file_progresses: Arc<parking_lot::Mutex<HashMap<i32, indicatif::ProgressBar>>>
 }
 
 // TODO: implement nesting so you can `enter` a group/supergroup to manage it without
@@ -65,48 +67,22 @@ impl Interpreter {
 
 		let mut last_download_path = String::new();
 
-		let mut download_message_full = |mut cli: parking_lot::MutexGuard<td_api::TdClient>, msg| {
+		let mut download_message_full = |msg| {
 			let files = util::download_msg(msg);
+			let color = self.conf.lock().settings.color;
 
 			for file in files {
-				let f = cli
-					.files()
-					.download_file(file.id, 32, 0, 0, true);
+			    if let Some(path) = util::download_file(
+                    &mut self.client.lock(),
+                    color,
+                    file.id,
+                    &self.mp,
+                    Arc::clone(&self.file_progresses)
+                ) {
+                    success!(color, "util::success: downloaded {}", path);
 
-				if let Err(e) = f {
-					util::error!(self.conf.lock().settings.color, "util::error: failed to download {}: {}", file.remote.id, e);
-					continue;
-				} else if let Ok(f) = f {
-					let pb = indicatif::ProgressBar::new(f.expected_size as u64);
-
-					pb.set_style(ProgressStyle::default_bar()
-						.template("{spinner:.green} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta}) {msg}")
-						.unwrap()
-						.progress_chars("#>-"));
-
-					pb.tick();
-					pb.enable_steady_tick(std::time::Duration::from_millis(5));
-
-					while !f.local.is_downloading_completed {
-						pb.set_position(f.local.downloaded_size as u64);
-					}
-
-					pb.finish_with_message("done");
-
-					let name = cli
-						.files()
-						.clean_file_name(f.local.path.clone());
-
-					let path = if let Ok(name) = name { 
-						if name.text.is_empty() { f.local.path } else { name.text }
-					} else {
-						f.local.path 
-					};
-
-					util::success!(self.conf.lock().settings.color, "util::success: downloaded {}", path);
-
-					last_download_path = path.clone();
-				}
+                    last_download_path = path.clone();
+                }
 			}
 		};
 
@@ -127,13 +103,13 @@ impl Interpreter {
 
                 match crate::message_content(&joined) {
                     Ok(content) => self.send(target_chat, None, content),
-                    Err(e) => util::error!(self.conf.lock().settings.color, "util::error: {}", e),
+                    Err(e) => error!(self.conf.lock().settings.color, "util::error: {}", e),
                 }
             },
 			Command::Compose { target_chat } => {
 				let msg = match edit::edit("") {
 					Err(e) => {
-						util::error!(self.conf.lock().settings.color, "util::error: {}", e);
+						error!(self.conf.lock().settings.color, "util::error: {}", e);
 						return;
 					},
 					Ok(msg) => msg
@@ -141,7 +117,7 @@ impl Interpreter {
 
                 match crate::message_content(&msg) {
                     Ok(content) => self.send(target_chat, None, content),
-                    Err(e) => util::error!(self.conf.lock().settings.color, "util::error: {}", e),
+                    Err(e) => error!(self.conf.lock().settings.color, "util::error: {}", e),
                 }
 			},
 			Command::Download { target_chat, message } => {
@@ -152,7 +128,9 @@ impl Interpreter {
 					.messages()
 					.get_message(uid, message));
 
-				download_message_full(cli, msg);
+				drop(cli);
+
+				download_message_full(msg);
 			},
 			Command::Open { target_chat, message } => {
 				let mut cli = self.client.lock();
@@ -162,10 +140,12 @@ impl Interpreter {
 					.messages()
 					.get_message(uid, message));
 
-				download_message_full(cli, msg.clone());
+				drop(cli);
+
+				download_message_full(msg.clone());
 
 				if let Err(e) = open::that_detached(&last_download_path) {
-					util::error!(self.conf.lock().settings.color, "failed to open file {}: {}", last_download_path, e);
+					error!(self.conf.lock().settings.color, "failed to open file {}: {}", last_download_path, e);
 				}
 
 				util::open_links(msg.content);
@@ -179,7 +159,7 @@ impl Interpreter {
 				let toml = toml::to_string_pretty(&msg).unwrap();
 				let color = self.conf.lock().settings.color;
 
-				util::success!(color, "{}", toml);
+				success!(color, "{}", toml);
 			},
 			Command::Ron {
 				target_chat,
@@ -213,7 +193,7 @@ impl Interpreter {
 				let ron = ron::ser::to_string_pretty(&val, PrettyConfig::default()).unwrap();
 				let color = self.conf.lock().settings.color;
 
-				util::success!(color, "{}", ron);
+				success!(color, "{}", ron);
 			},
 			Command::Json {
 				target_chat,
@@ -224,7 +204,7 @@ impl Interpreter {
 				let json = serde_json::to_string_pretty(&msg).unwrap();
 				let color = self.conf.lock().settings.color;
 
-				util::success!(color, "{}", json);
+				success!(color, "{}", json);
 			},
 			Command::Forward {
 				target_chat,
@@ -253,14 +233,14 @@ impl Interpreter {
 
 				let chat_id = self.resolve_chat(target_chat);
 
-				log_err!(self, cli.messages().pin_chat_message(chat_id, target_message, true, false));
+				crate::log_err!(self, cli.messages().pin_chat_message(chat_id, target_message, true, false));
 			},
 			Command::Unpin { target_chat, target_message } => {
 				let mut cli = self.client.lock();
 
 				let chat_id = self.resolve_chat(target_chat);
 
-				log_err!(self, cli.messages().unpin_chat_message(chat_id, target_message));
+				crate::log_err!(self, cli.messages().unpin_chat_message(chat_id, target_message));
 			},
 			Command::Search { q } => {
 				let (target_chat, q) = if q.first().map(String::as_str) == Some("in") {
@@ -289,7 +269,7 @@ impl Interpreter {
 				let doc_path = Path::new(&joined);
 
 				if !doc_path.exists() {
-					util::error!(self.conf.lock().settings.color,
+					error!(self.conf.lock().settings.color,
 						"document at path {} does not exist.",
 						doc_path.to_string_lossy().to_string());
 
@@ -381,7 +361,7 @@ impl Interpreter {
 
                         let chat = tri!(self, cli.chats().get_secret_chat(secret_chat_id));
 
-                        util::info!(self.conf.lock().settings.color, "secret chat layer: {}", chat.layer);
+                        info!(self.conf.lock().settings.color, "secret chat layer: {}", chat.layer);
 
                         self.print_user_full(user, user_full);
                     },
@@ -413,10 +393,13 @@ impl Interpreter {
 				let media = format!("{}/media", chat_export_dir);
 				let _ = std::fs::create_dir_all(&media);
 
-				let pb = ProgressBar::new_spinner();
-				pb.set_style(ProgressStyle::default_spinner()
-					.template("{spinner:.green} [{elapsed_precise}] {msg}")
-					.unwrap());
+				let pb = self.mp.add(ProgressBar::new_spinner());
+
+                pb.set_style(indicatif::ProgressStyle::default_spinner()
+                    .template("{spinner:.green} [{elapsed_precise}] {bytes}")
+                    .unwrap()
+                    .progress_chars("#>-"));
+
 				pb.enable_steady_tick(std::time::Duration::from_millis(50));
 				pb.set_message("exporting...");
 
@@ -452,36 +435,32 @@ impl Interpreter {
 									Some(p) => p,
 									None => return None,
 								};
-								let mut local_file = match cli
-									.files()
-									.download_file(photo_size.photo.id, 32, 0, 0, true) {
-									Ok(f) => f,
-									Err(e) => {
-										util::error!(color, "download failed: {e:?}");
-										return None;
-									}
-								};
-								if !local_file.local.is_downloading_completed {
-									for _ in 0..300 {
-										std::thread::sleep(std::time::Duration::from_millis(100));
-										if let Ok(f) = cli.files().get_file(local_file.id) {
-											local_file = f;
-											if local_file.local.is_downloading_completed { break; }
-										} else { break; }
-									}
-								}
-								let orig_path = std::path::Path::new(&local_file.local.path);
+
+                                let file = util::download_file(
+                                    &mut cli,
+                                    self.conf.lock().settings.color,
+                                    photo_size.photo.id,
+                                    &self.mp,
+                                    Arc::clone(&self.file_progresses)
+                                ).unwrap();
+
+								let orig_path = std::path::Path::new(&file);
+
 								let fname = match orig_path.file_name() {
 									Some(n) => n.to_string_lossy().to_string(),
 									None => return None,
 								};
-								let new_path = format!("{}/{}", media, fname);
+
+
+								let new_path = format!("media/{}", fname);
+
 								if orig_path.exists() {
 									let _ = std::fs::rename(orig_path, &new_path);
 									if !std::path::Path::new(&new_path).exists() {
 										let _ = std::fs::copy(orig_path, &new_path);
 									}
 								}
+
 								Some(export::ExportedChatMessage::Photo { path: new_path, is_spoiler: *has_spoiler })
 							},
 							MessageContent::MessageSticker { sticker, is_premium } => {
@@ -490,7 +469,7 @@ impl Interpreter {
 									.download_file(sticker.sticker.id, 32, 0, 0, true) {
 									Ok(f) => f,
 									Err(e) => {
-										util::error!(color, "download failed: {e:?}");
+										error!(color, "download failed: {e:?}");
 										return None;
 									}
 								};
@@ -526,7 +505,7 @@ impl Interpreter {
 									.download_file(video.video.id, 32, 0, 0, true) {
 									Ok(f) => f,
 									Err(e) => {
-										util::error!(color, "download failed: {e:?}");
+										error!(color, "download failed: {e:?}");
 										return None;
 									}
 								};
@@ -591,7 +570,7 @@ impl Interpreter {
 
 				std::fs::write(format!("{}/{}", chat_export_dir, file), contents).unwrap();
 
-				util::success!(color, "saved chat history to: {}/{}", chat_export_dir, file);
+				success!(color, "saved chat history to: {}/{}", chat_export_dir, file);
 			}
 			Command::Delete { 
 				target_chat,
@@ -625,7 +604,7 @@ impl Interpreter {
                 let joined = message.join(" ");
                 match crate::message_content(&joined) {
                     Ok(content) => self.send(target_chat, target_message, content),
-                    Err(e) => util::error!(self.conf.lock().settings.color, "util::error: {}", e),
+                    Err(e) => error!(self.conf.lock().settings.color, "util::error: {}", e),
                 }
             }
             Command::Label { chat_id, label } => {
@@ -638,7 +617,7 @@ impl Interpreter {
 			Command::Script(files) => {
 				for file in &files {
 					if !Path::new(&file).exists() {
-						util::error!(
+						error!(
 							self.conf.lock().settings.color,
 							"script file {} doesnt exist", file.clone()
 						);
@@ -647,19 +626,19 @@ impl Interpreter {
 					}
 				}
 
-                util::info!(self.conf.lock().settings.color, "are you sure you wanna run the following scripts: \n\t{}? [Y/n]", files.join(","));
+                info!(self.conf.lock().settings.color, "are you sure you wanna run the following scripts: \n\t{}? [Y/n]", files.join(","));
 
                 let mut buf = String::new();
 
                 if let Err(e) = std::io::stdin().read_line(&mut buf) {
-                    util::error!(self.conf.lock().settings.color, "failed to read from stdin: {}", e);
+                    error!(self.conf.lock().settings.color, "failed to read from stdin: {}", e);
                     return
                 }
 
                 let buf = buf.trim().to_lowercase();
 
                 if buf != "y" && buf != "yes" && buf != "yea" && buf != "" {
-                    util::info!(self.conf.lock().settings.color, "cancelling operation.");
+                    info!(self.conf.lock().settings.color, "cancelling operation.");
                     return
                 }
 
@@ -678,7 +657,7 @@ impl Interpreter {
 							if let Ok(cli) = cli {
 								self.run(cli.subcommand);
 							} else if let Err(e) = cli {
-								util::error!(
+								error!(
 									self.conf.lock().settings.color,
 									"command conversion error in {}:{} -> {}",
 									file,
@@ -687,7 +666,7 @@ impl Interpreter {
 								);
 							}
 						} else if let Err(e) = matches {
-							util::error!(
+							error!(
 								self.conf.lock().settings.color,
 								"parse error in {}:{} -> {}",
 								file,

@@ -1,12 +1,12 @@
 use crate::interp::{Interpreter, commands::AuthCommands};
-use crate::util;
+use crate::error;
 
 impl AuthCommands for Interpreter {
     fn auth(&mut self) {
         let mut client = self.client.lock();
 
         if let Err(err) = client.authenticate_with_console() {
-            util::error!(
+            error!(
                 self.conf.lock().settings.color,
                 "authentication failed: {}",
                 err
@@ -17,7 +17,7 @@ impl AuthCommands for Interpreter {
         let me = match client.general().get_me() {
             Ok(me) => me,
             Err(err) => {
-                util::error!(
+                error!(
                     self.conf.lock().settings.color,
                     "telegram error {}: {}",
                     err.code,

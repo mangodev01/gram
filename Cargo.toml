@@ -8,7 +8,7 @@ chrono = "0.4.44"
 clap = { version = "4.6.1", features = ["derive", "string", "unicode"] }
 color-print = "0.3.7"
 directories = "6.0.0"
-notify-rust = { version = "4.17.0", features = ["zbus"] }
+notify-rust = { version = "4.18.2", features = ["zbus"] }
 parking_lot = { version = "0.12.5", features = ["nightly", "deadlock_detection"] }
 rustyline = "18.0.0"
 serde = { version = "1.0.228", features = ["derive"] }

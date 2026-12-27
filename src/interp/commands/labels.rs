@@ -1,4 +1,4 @@
-use crate::{Interpreter, conf::GramLabel, interp::{SettingCommands, commands::LabelCommands}, util};
+use crate::{Interpreter, conf::GramLabel, error, interp::{SettingCommands, commands::LabelCommands}, success};
 
 impl LabelCommands for Interpreter {
     fn label(&mut self, chat_id: i64, name: String) {
@@ -12,9 +12,9 @@ impl LabelCommands for Interpreter {
         let label = conf.labels.get(&chat_id);
 
         if let Some(label) = label {
-            util::success!(conf.settings.color, "chat has label {}", label.name);
+            success!(conf.settings.color, "chat has label {}", label.name);
         } else {
-            util::error!(
+            error!(
                 conf.settings.color,
                 "chat doesn't have label attached. attach one by using `label {{chat}} {{label}}`"
             );

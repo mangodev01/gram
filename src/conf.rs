@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::hash_map;
 
 use macros::settings;
 use td_api::{Chat, ChatFolderInfo, User};
@@ -64,7 +63,7 @@ fn default_false() -> bool {
 
 #[allow(dead_code)]
 fn default_labels() -> HashMap<i64, GramLabel> {
-	hash_map! {}
+	std::collections::HashMap::new()
 }
 
 #[allow(dead_code)]

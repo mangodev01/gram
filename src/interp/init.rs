@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 use directories::ProjectDirs;
 use td_api::{*, params::*};
@@ -66,14 +66,6 @@ impl Interpreter {
         let conf = Arc::new(parking_lot::Mutex::new(conf));
         let shutdown = Arc::new(AtomicBool::new(false));
 
-        Self::spawn_threads(
-            Arc::clone(&client),
-            conf.clone(),
-            recvs,
-            Arc::clone(&chat_folders),
-            dirs.cache_dir().join("chat_folders.toml"),
-        );
-
 		// spin up config watcher thread
 		Self::watcher_thread(Arc::clone(&conf), conf_path.clone(), Arc::clone(&shutdown));
 
@@ -82,16 +74,24 @@ impl Interpreter {
 
         Self {
             client,
+			recvs: Arc::new(parking_lot::Mutex::new(recvs)),
+			mp: indicatif::MultiProgress::new(),
             // nesting: Nesting::None,
             chat_folders,
+			chat_folders_path,
             conf,
             conf_path,
             should_exit: false,
             chats_loaded: false,
 			me: None,
             shutdown,
+			file_progresses: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())) 
         }
     }
+
+	pub fn init(&self) {
+        self.spawn_threads();
+	}
 }
 
 impl Drop for Interpreter {

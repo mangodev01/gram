@@ -4,7 +4,7 @@ use tabled::{
 };
 use td_api::*;
 
-use crate::{interp::Interpreter, util::*};
+use crate::{info, interp::Interpreter, util::*};
 
 pub struct GramMessage {
 	pub msg: Message,
@@ -88,6 +88,7 @@ impl Interpreter {
         }
         let mut table = builder.build();
         Self::init_table(&mut table);
+
         info!(conf.settings.color, "{}", table);
     }
 

@@ -1,6 +1,6 @@
 use tabled::builder::Builder;
 
-use crate::{Interpreter, interp::commands::SettingCommands, util};
+use crate::{Interpreter, error, info, interp::commands::SettingCommands};
 
 impl SettingCommands for Interpreter {
     fn settings(&mut self, key: Option<String>, value: Option<String>) {
@@ -19,7 +19,8 @@ impl SettingCommands for Interpreter {
 
                 let mut table = builder.build();
                 Self::init_table(&mut table);
-                util::info!(conf.settings.color, "{}", table);
+
+                info!(conf.settings.color, "{}", table);
             }
             (Some(k), None) => {
                 // get
@@ -28,7 +29,7 @@ impl SettingCommands for Interpreter {
                 let v = match conf.settings.get(&k) {
                     Ok(v) => v,
                     Err(err) => {
-                        util::error!(
+                        error!(
                             conf.settings.color,
                             "util::error while getting setting {k}: {err}"
                         );
@@ -36,21 +37,21 @@ impl SettingCommands for Interpreter {
                     }
                 };
 
-                util::info!(conf.settings.color, "{k}={v}");
+                info!(conf.settings.color, "{k}={v}");
             }
             (Some(k), Some(v)) => {
                 // set
                 let mut conf = self.conf.lock();
 
                 if let Err(err) = conf.settings.set(&k, &v) {
-                    util::error!(
+                    error!(
                         conf.settings.color,
                         "util::error while setting setting {k} to \"{v}\": {err}"
                     );
                     return;
                 }
 
-                util::info!(conf.settings.color, "{k}={v}");
+                info!(conf.settings.color, "{k}={v}");
 
                 drop(conf);
                 self.save_conf();

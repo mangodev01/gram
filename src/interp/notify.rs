@@ -1,9 +1,7 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use td_api::{*, extra::*};
+use td_api::*;
 
-use crate::util::*;
 
 use crate::{conf::{ChatFoldersCache, GramConf}, interp::Interpreter, util};
 
@@ -27,7 +25,7 @@ impl Interpreter {
                 let user = match client.users().get_user(user_id) {
                     Ok(user) => user,
                     Err(err) => {
-                        util::error!(
+                        crate::error!(
                             conf.settings.color,
                             "telegram error {}: {}",
                             err.code,
@@ -46,7 +44,7 @@ impl Interpreter {
                 let chat = match client.chats().get_chat(chat_id) {
                     Ok(chat) => chat,
                     Err(err) => {
-                        util::error!(
+                        crate::error!(
                             conf.settings.color,
                             "telegram error {}: {}",
                             err.code,
@@ -91,20 +89,24 @@ impl Interpreter {
 
 
     pub(super) fn spawn_threads(
-        client: Arc<parking_lot::Mutex<TdClient>>,
-        conf: Arc<parking_lot::Mutex<GramConf>>,
-        recvs: TdReceivers,
-        out_chat_folders: Arc<parking_lot::Mutex<Vec<ChatFolderInfo>>>,
-        chat_folders_path: PathBuf,
+		&self,
     ) {
-        let client_weak = Arc::downgrade(&client);
-        let conf_update = Arc::clone(&conf);
+        let client_weak = Arc::downgrade(&self.client);
+        let conf_update = Arc::clone(&self.conf);
+		let recvs = Arc::clone(&self.recvs);
+		let chat_folders_outer = Arc::clone(&self.chat_folders);
+		let chat_folders_path = self.chat_folders_path.clone();
+		let file_progresses = Arc::clone(&self.file_progresses);
 
         // update thread
 		std::thread::spawn(move || {
+			let recvs = recvs.lock();
+			let chat_folders_path = chat_folders_path.clone();
+			let file_progresses = file_progresses.clone();
+
 			for update in &recvs.update_rx {
 				if let Update::ChatFolders { chat_folders, .. } = update {
-					*out_chat_folders.lock() = chat_folders.clone();
+					*chat_folders_outer.lock() = chat_folders.clone();
 
 					let idk = toml::to_string_pretty(&ChatFoldersCache {
 						folders: chat_folders,
@@ -112,11 +114,19 @@ impl Interpreter {
 					if let Ok(ser) = idk {
 						let _ = std::fs::write(&chat_folders_path, ser);
 					} else {
-						error!(conf_update.lock().settings.color, "{:#?}", idk.unwrap_err());
+						crate::error!(conf_update.lock().settings.color, "{:#?}", idk.unwrap_err());
 					}
 				} else if let Update::NewMessage { message } = update {
 					if let Some(client) = client_weak.upgrade() {
 						Self::notify(conf_update.clone(), client, message);
+					}
+				} else if let Update::File { file } = update {
+					if let Some(pb) = file_progresses.lock().get(&file.id) {
+						pb.set_position(file.local.downloaded_size as u64);
+
+						if pb.position() >= pb.length().unwrap() {
+							pb.finish_with_message("done");
+						}
 					}
 				}
 			}

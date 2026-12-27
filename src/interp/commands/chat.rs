@@ -4,11 +4,14 @@ use td_api::*;
 use crate::GramChat;
 use crate::GramMessageContent;
 use crate::Interpreter;
+use crate::error;
 
+use crate::info;
 use crate::interp::commands::ChatCommands;
 use crate::interp::display::GramMessage;
+use crate::log_err;
+use crate::tri;
 use crate::util;
-use crate::util::{log_err, tri};
 
 impl Interpreter {
     pub(crate) fn ensure_chats_loaded(&mut self) -> bool {
@@ -26,7 +29,7 @@ impl Interpreter {
                 true
             }
             Err(err) => {
-                util::error!(
+                error!(
                     self.conf.lock().settings.color,
                     "telegram error {}: {}",
                     err.code,
@@ -43,7 +46,7 @@ impl ChatCommands for Interpreter {
         if limit < 1 {
 			let conf = self.conf.lock();
 
-            util::error!(conf.settings.color, "chat limit must be positive.");
+            error!(conf.settings.color, "chat limit must be positive.");
             return;
         }
         let mut client = self.client.lock();
@@ -102,17 +105,17 @@ impl ChatCommands for Interpreter {
 
         Self::init_table(&mut table);
 
-        util::info!(
+        info!(
             self.conf.lock().settings.color,
             "fetched {} chats.", chats.total_count
         );
 
-        util::info!(self.conf.lock().settings.color, "{}", table);
+        info!(self.conf.lock().settings.color, "{}", table);
     }
 
     fn read(&mut self, target_chat: GramChat, limit: i32) {
         if limit < 1 {
-            util::error!(
+            error!(
                 self.conf.lock().settings.color,
                 "message limit must be positive."
             );
@@ -205,7 +208,7 @@ impl ChatCommands for Interpreter {
             from_message_id = next_from_message_id;
         }
 
-        util::info!(
+        info!(
             self.conf.lock().settings.color,
             "got {} messages.",
             collected.len()
@@ -283,7 +286,7 @@ impl ChatCommands for Interpreter {
 			let imc = util::message_content_to_input_message_content(*msg_to_forward.content);
 
 			if imc.is_none() {
-				util::error!(
+				error!(
 					self.conf.lock().settings.color,
 					"error: couldn't convert message content to input message content"
 				);
@@ -310,7 +313,7 @@ impl ChatCommands for Interpreter {
                     .map(|(k, _)| *k);
 
                 if key.is_none() {
-                    util::error!(
+                    error!(
                         self.conf.lock().settings.color,
                         "error: target chat label is not attached to any known chat"
                     );
@@ -338,7 +341,7 @@ impl ChatCommands for Interpreter {
 
 		let mut table = builder.build();
 		Self::init_table(&mut table);
-		util::info!(self.conf.lock().settings.color, "{}", table);
+		info!(self.conf.lock().settings.color, "{}", table);
 	}
 
 	fn search_messages(&mut self, target_chat: Option<GramChat>, q: String) {

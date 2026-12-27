@@ -1,5 +1,3 @@
-#![feature(decl_macro, hash_map_macro)]
-
 use clap::{
     builder::{styling::AnsiColor, Styles},
     ColorChoice, CommandFactory, FromArgMatches,
@@ -12,7 +10,6 @@ use td_api::{ChatList, FormattedText, InputDocument, InputFile, InputMessageCont
 
 use crate::{
     interp::Interpreter,
-    util::{error, info},
 };
 
 mod conf;
@@ -411,6 +408,9 @@ fn main() {
 
     if std::env::args_os().len() == 1 {
         let mut interp = Interpreter::new();
+
+		interp.init();
+
         let mut ed = rustyline::Editor::<completion::GramHelper, DefaultHistory>::new().unwrap();
 
 		let helper = completion::GramHelper {
@@ -504,6 +504,9 @@ fn main() {
         }
 
         let mut interp = Interpreter::new();
+
+		interp.init();
+
         interp.run(cli.subcommand);
     }
 }
